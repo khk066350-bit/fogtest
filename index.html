@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>फ़ॉग असिस्ट टेस्ट</title>
+<style>
+body{margin:0;background:#101820;color:#fff;font:16px system-ui,sans-serif;text-align:center}
+p{margin:8px}.warn{color:#ffd34d}
+canvas{width:100%;max-height:70vh;object-fit:contain;background:#000}
+button{font-size:20px;padding:14px 28px;border:0;border-radius:8px;background:#ffd34d;color:#000}
+#s{font-size:22px;font-weight:700}
+</style></head><body>
+<p class="warn">सिर्फ़ टेस्ट के लिए। ड्राइवर स्क्रीन न देखे। बीप न बजने का मतलब रास्ता साफ़ नहीं है।</p>
+<button id="b">शुरू करें</button>
+<p id="s">बंद है</p>
+<canvas id="c" width="640" height="360"></canvas>
+<video id="v" playsinline muted hidden></video>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), c=$('c'), s=$('s');
+const x=c.getContext('2d',{willReadFrequently:true});
+const names={person:'इंसान',bicycle:'साइकिल',car:'कार',motorcycle:'बाइक',bus:'बस',truck:'ट्रक',dog:'कुत्ता',cow:'गाय',horse:'घोड़ा',sheep:'भेड़'};
+let model,found=[],audio,lastBeep=0,busy=false,lastSeen=0;
+
+function beep(){
+  if(Date.now()-lastBeep<700)return; lastBeep=Date.now();
+  const o=audio.createOscillator(); o.frequency.value=1200; o.connect(audio.destination);
+  o.start(); o.stop(audio.currentTime+0.25);
+}
+// Looks for the brightest painted edge on one side of the road
+function lane(data,from,to){
+  const pts=[];
+  for(let y=230;y<350;y+=10){
+    let best=35,bx=null;
+    for(let px=from;px<to;px+=2){
+      const i=(y*640+px)*4, d=Math.abs(data[i+24+1]-data[i+1]);
+      if(d>best){best=d;bx=px}
+    }
+    if(bx!==null)pts.push([bx,y]);
+  }
+  if(pts.length<5)return null;
+  const n=pts.length; let sx=0,sy=0,sxy=0,syy=0;
+  for(const[a,b]of pts){sx+=a;sy+=b;sxy+=a*b;syy+=b*b}
+  const m=(n*sxy-sx*sy)/(n*syy-sy*sy), k=(sx-m*sy)/n;
+  return y=>m*y+k;
+}
+function loop(){
+  x.filter='contrast(1.7) brightness(0.9) saturate(1.2)';
+  x.drawImage(v,0,0,640,360); x.filter='none';
+  const data=x.getImageData(0,0,640,360).data;
+  const L=lane(data,40,300), R=lane(data,340,600);
+  x.lineWidth=5; x.strokeStyle='#3f6';
+  for(const f of[L,R]) if(f){x.beginPath();x.moveTo(f(230),230);x.lineTo(f(350),350);x.stroke()}
+  let msg=model?'कुछ पहचान में नहीं आया':'पहचान चालू नहीं है';
+  if(L&&R){const off=(L(340)+R(340))/2-320; if(Math.abs(off)>80) msg='लेन से हट रहे हैं';}
+  if(model&&!busy){busy=true;model.detect(c).then(r=>{found=r;lastSeen=Date.now()}).catch(()=>{model=null;found=[]}).finally(()=>busy=false)}
+  if(Date.now()-lastSeen<1000) for(const o of found){
+    const name=names[o.class]; if(!name||o.score<0.5)continue;
+    const[a,b,w,h]=o.bbox, near=a<440&&a+w>200&&h>70;
+    x.strokeStyle=x.fillStyle=near?'#f33':'#ffd34d';
+    x.strokeRect(a,b,w,h); x.font='24px sans-serif'; x.fillText(name,a,Math.max(24,b-6));
+    if(near){msg='सावधान: आगे '+name; beep()}
+  }
+  s.textContent=msg;
+  requestAnimationFrame(loop);
+}
+$('b').onclick=async()=>{
+  $('b').disabled=true;
+  audio=new AudioContext(); beep();
+  try{
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:1280,height:720}});
+    await v.play();
+  }catch(e){s.textContent='कैमरा नहीं खुला। अनुमति दें और https लिंक से खोलें।';$('b').disabled=false;return}
+  navigator.wakeLock?.request('screen').catch(()=>{});
+  loop();
+  try{model=await cocoSsd.load()}catch(e){s.textContent='पहचान लोड नहीं हुई। इंटरनेट जाँचें।'}
+};
+</script></body></html>
